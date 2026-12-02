@@ -976,6 +976,87 @@ dialog::backdrop {
   margin-top: 20px;
 }
 
+.purchase-dialog {
+  width: min(900px, calc(100% - 28px));
+  max-height: 88dvh;
+  overflow: auto;
+}
+
+.purchase-fields,
+.purchase-line-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.purchase-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.purchase-line-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.purchase-item { grid-column: span 2; }
+
+.purchase-fields label,
+.purchase-line-fields label,
+.purchase-photo label { min-width: 0; }
+
+.purchase-dialog input:not([type="checkbox"]),
+.purchase-dialog textarea,
+.purchase-dialog select { width: 100%; min-width: 0; }
+
+.purchase-photo,
+.purchase-line-bottom {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+.purchase-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  margin: 12px auto;
+}
+
+.purchase-dialog .panel-header { margin: 0 0 12px; }
+#purchaseForm .purchase-photo ~ .panel-header { margin-top: 16px; }
+.purchase-dialog h3 { margin: 0; font-size: 1rem; }
+.purchase-dialog details { margin-top: 12px; }
+.purchase-dialog summary { cursor: pointer; }
+
+.purchase-line {
+  margin: 0 0 8px;
+  padding: 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.purchase-line legend,
+.purchase-source,
+.purchase-notice { color: var(--muted); font-size: 0.86rem; }
+.purchase-source { margin-bottom: 8px; overflow-wrap: anywhere; }
+.purchase-line-bottom output { font-weight: 700; overflow-wrap: anywhere; }
+.purchase-notice { margin: 12px 0; }
+.purchase-notice:empty { display: none; }
+.purchase-confirm { display: flex; align-items: start; gap: 8px; }
+.purchase-confirm input { width: auto; margin: 4px 0 0; }
+.purchase-warning { display: block; color: var(--warning); margin: 6px 0; }
+
+.purchase-history-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 6px 12px;
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 620px) {
+  .purchase-fields, .purchase-line-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .purchase-history-row { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 850px) {
   .topbar,
 	  .workspace,

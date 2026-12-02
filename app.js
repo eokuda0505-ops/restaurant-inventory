@@ -926,7 +926,7 @@ function updateSyncTimer() {
 
 async function refreshFromCloud() {
   if (!supabaseClient || !currentUser) return;
-  if (els.dialog.open || els.movementDialog.open || els.costingDialog.open || els.supplierOrderDialog.open || els.storeSettingsDialog.open) return;
+  if (els.dialog.open || els.movementDialog.open || els.costingDialog.open || els.supplierOrderDialog.open || els.storeSettingsDialog.open || document.querySelector("#purchaseDialog")?.open) return;
   if (saveInProgress > 0 || Date.now() < suppressAutoRefreshUntil) return;
   await loadTenantContext();
   items = await loadItems();
@@ -1015,6 +1015,8 @@ async function loadHistory() {
 }
 
 function normalizeItem(item) {
+  const unit = normalizeUnit(item.unit);
+  const purchasedPrice = item.purchasePricedOn && PurchasePricing.unit(unit) === PurchasePricing.unit(item.purchaseStockUnit) ? Number(item.purchaseStockPrice) : 0;
   return {
     id: item.id ?? crypto.randomUUID(),
     name: item.name ?? "",
@@ -1022,13 +1024,19 @@ function normalizeItem(item) {
     category: String(item.category ?? "").trim() || categoryOptions[0] || "未分類",
     supplier: item.supplier ?? "",
     location: normalizeLocation(item.location),
-    unit: normalizeUnit(item.unit),
+    unit,
+    dbUnit: item.dbUnit ?? unit,
     stock: Number(item.stock) || 0,
     idealWeekdayStock: Number(item.idealWeekdayStock) || 0,
     idealWeekendStock: Number(item.idealWeekendStock) || 0,
     reorderPoint: Number(item.reorderPoint) || 0,
-    unitPrice: roundToTwoDecimals(item.unitPrice),
-    gramPrice: roundToFourDecimals(item.gramPrice) || inferGramPriceFromNote(item.note),
+    unitPrice: purchasedPrice > 0 ? purchasedPrice : roundToTwoDecimals(item.unitPrice),
+    gramPrice: item.purchasePricedOn ? (item.purchaseBaseUnit === "g" ? Number(item.purchaseBasePrice) || 0 : 0) : roundToFourDecimals(item.gramPrice) || inferGramPriceFromNote(item.note),
+    purchasePricedOn: item.purchasePricedOn ?? null,
+    purchaseStockUnit: item.purchaseStockUnit ?? "",
+    purchaseStockPrice: Number(item.purchaseStockPrice) || 0,
+    purchaseBaseUnit: item.purchaseBaseUnit ?? "",
+    purchaseBasePrice: Number(item.purchaseBasePrice) || 0,
     checkSortOrder: Number.isFinite(Number(item.checkSortOrder)) ? Number(item.checkSortOrder) : null,
     note: cleanNote(item.note)
   };
@@ -1382,12 +1390,18 @@ function fromDbItem(row) {
     supplier: row.supplier,
     location: row.location,
     unit: row.unit,
+    dbUnit: row.unit,
     stock: row.stock,
     idealWeekdayStock: row.ideal_weekday_stock,
     idealWeekendStock: row.ideal_weekend_stock,
     reorderPoint: row.reorder_point,
     unitPrice: row.unit_price,
     gramPrice: row.gram_price,
+    purchasePricedOn: row.purchase_priced_on,
+    purchaseStockUnit: row.purchase_stock_unit,
+    purchaseStockPrice: row.purchase_stock_price,
+    purchaseBaseUnit: row.purchase_base_unit,
+    purchaseBasePrice: row.purchase_base_price,
     checkSortOrder: row.check_sort_order,
     note: row.note
   };
@@ -2249,6 +2263,7 @@ function renderCostings() {
           <strong>${isPrep ? t("仕込み品") : costing.salePrice > 0 ? yen.format(costing.salePrice - summary.costPerServing) : "-"}</strong>
         </div>
       </div>
+      ${summary.lines.some((line) => line.purchaseMismatch) ? '<p class="purchase-warning">一部の材料で仕入単価が未反映です。材料の単位を確認してください。</p>' : ""}
       <div class="ingredient-list" hidden>
         ${summary.lines.length ? summary.lines.map(renderIngredientLine).join("") : `<p class="muted-text">${t("材料が登録されていません。")}</p>`}
       </div>
@@ -2270,7 +2285,7 @@ function formatCostingCategory(category) {
 function renderIngredientLine(line) {
   return `
     <div class="ingredient-line ${line.item || line.name ? "" : "missing"}">
-      <span>${escapeHtml(line.item?.name ?? line.name ?? t("材料名未設定"))}</span>
+      <span>${escapeHtml(line.item?.name ?? line.name ?? t("材料名未設定"))}${line.purchaseMismatch ? '<small class="purchase-warning">仕入単価未反映（単位要確認）</small>' : ""}</span>
       <span>${formatQuantity(line.quantity)} ${escapeHtml(line.unit || line.item?.unit || "")}</span>
       <strong>${yen.format(line.cost)}</strong>
     </div>
@@ -2312,25 +2327,34 @@ function compareCostingSortOrder(a, b) {
   return a.name.localeCompare(b.name, "ja");
 }
 
-function calculateCosting(costing) {
-  const lines = costing.ingredients.map((ingredient) => {
-    const item = items.find((entry) => entry.id === ingredient.itemId);
-    const enteredUnitPrice = Number(ingredient.unitPrice) || 0;
-    const itemCostingPrice = getItemCostingUnitPrice(item);
-    const unitPrice = itemCostingPrice > 0 ? itemCostingPrice : enteredUnitPrice;
-    const cost = unitPrice > 0 ? Number(ingredient.quantity) * unitPrice : Number(ingredient.cost) || 0;
-    return { ...ingredient, item, unitPrice, cost };
-  });
+function calculateCosting(costing, ancestors = new Set()) {
+  const visited = new Set(ancestors).add(costing.id);
+  const lines = costing.ingredients.map((ingredient) => calculateIngredient(ingredient, visited));
   const totalCost = lines.reduce((sum, line) => sum + line.cost, 0);
   const costPerServing = totalCost / Math.max(1, Number(costing.yieldCount) || 1);
   const rate = Number(costing.salePrice) > 0 ? (costPerServing / Number(costing.salePrice)) * 100 : 0;
   return { lines, totalCost, costPerServing, rate };
 }
 
-function getItemCostingUnitPrice(item) {
-  if (!item) return 0;
-  const gramPrice = Number(item.gramPrice) || 0;
-  return gramPrice > 0 ? gramPrice : Number(item.unitPrice) || 0;
+function calculateIngredient(ingredient, ancestors) {
+  const item = items.find((entry) => entry.id === ingredient.itemId);
+  let linkedPrice = PurchasePricing.recipePrice(item, ingredient.unit);
+  let purchaseMismatch = Boolean(item?.purchasePricedOn && !linkedPrice);
+  if (item?.category === "仕込み品") {
+    const prep = costings.filter((entry) => entry.category === "PREP" && (item.id === `prep-${entry.id}` || item.name === entry.name));
+    const source = prep.find((entry) => item.id === `prep-${entry.id}`) ?? (prep.length === 1 ? prep[0] : null);
+    const perGram = PurchasePricing.convertPrice(1, "g", ingredient.unit || item.unit);
+    if (source && perGram && !ancestors.has(source.id)) {
+      const summary = calculateCosting(source, ancestors);
+      linkedPrice = summary.costPerServing * perGram;
+      purchaseMismatch = summary.lines.some((line) => line.purchaseMismatch);
+    } else if (source && perGram) {
+      purchaseMismatch = true;
+    }
+  }
+  const unitPrice = linkedPrice || Number(ingredient.unitPrice) || 0;
+  const cost = unitPrice > 0 ? Number(ingredient.quantity) * unitPrice : Number(ingredient.cost) || 0;
+  return { ...ingredient, item, unitPrice, cost, purchaseMismatch };
 }
 
 function formatRate(value) {
@@ -2359,6 +2383,9 @@ function openForm(item = null) {
   editingId = item?.id ?? null;
   els.formTitle.textContent = item ? "食材・資材を編集" : "食材・資材を追加";
   els.form.reset();
+  document.querySelector("#unit").disabled = Boolean(item?.purchasePricedOn);
+  document.querySelector("#unitPrice").readOnly = Boolean(item?.purchasePricedOn);
+  document.querySelector("#unitPrice").title = item?.purchasePricedOn ? "伝票・レシート読取から単価を更新してください。" : "";
 
   if (item) {
     Object.entries(item).forEach(([key, value]) => {
@@ -2384,6 +2411,7 @@ async function handleFormSubmit(event) {
   event.preventDefault();
   const previousItems = [...items];
   const formItem = normalizeItem({
+    ...items.find((item) => item.id === editingId),
     id: editingId ?? crypto.randomUUID(),
     name: document.querySelector("#name").value.trim(),
     sku: document.querySelector("#sku").value.trim(),
@@ -2391,6 +2419,7 @@ async function handleFormSubmit(event) {
     supplier: document.querySelector("#supplier").value.trim(),
     location: document.querySelector("#location").value.trim(),
     unit: document.querySelector("#unit").value.trim(),
+    dbUnit: document.querySelector("#unit").value.trim(),
     stock: document.querySelector("#stock").value,
     idealWeekdayStock: document.querySelector("#idealWeekdayStock").value,
     idealWeekendStock: document.querySelector("#idealWeekendStock").value,
@@ -2485,6 +2514,9 @@ function addIngredientRow(ingredient = { itemId: "", quantity: 1, memo: "" }) {
       <select class="ingredient-unit">
         <option value="枚">枚</option>
         <option value="g">g</option>
+        <option value="kg">kg</option>
+        <option value="ml">ml</option>
+        <option value="L">L</option>
         <option value="玉">玉</option>
         <option value="個">個</option>
         <option value="人前">人前</option>
@@ -2492,8 +2524,8 @@ function addIngredientRow(ingredient = { itemId: "", quantity: 1, memo: "" }) {
       </select>
     </label>
     <label>
-      g単価
-      <input class="ingredient-unit-price" type="number" min="0" step="0.0001" placeholder="在庫未紐づけ時">
+      単価
+      <input class="ingredient-unit-price" type="number" min="0" step="any" placeholder="在庫単価が使えない場合">
     </label>
     <div class="ingredient-row-total" aria-live="polite">
       <span>小計</span>
@@ -2511,7 +2543,6 @@ function addIngredientRow(ingredient = { itemId: "", quantity: 1, memo: "" }) {
   setIngredientUnit(row.querySelector(".ingredient-unit"), ingredient.unit ?? "g");
   row.querySelector(".ingredient-cost").value = ingredient.cost || "";
   row.querySelector(".ingredient-memo").value = ingredient.memo ?? "";
-  refreshIngredientRowFromLinkedItem(row, { overwriteName: false });
   els.ingredientRows.append(row);
   updateIngredientRowTotal(row);
 }
@@ -2520,7 +2551,7 @@ function getIngredientItemLabel(item) {
   const gramPrice = Number(item.gramPrice) || 0;
   const priceLabel = gramPrice > 0
     ? `g単価 ${gramPriceYen.format(gramPrice)}`
-    : `g単価 ${unitPriceYen.format(Number(item.unitPrice))}`;
+    : `単価 ${unitPriceYen.format(Number(item.unitPrice))}`;
   return `${item.name} / ${item.unit} / ${priceLabel}`;
 }
 
@@ -2538,31 +2569,21 @@ function findIngredientItemBySearch(value) {
 }
 
 function setIngredientUnit(select, unit) {
-  const normalizedUnit = normalizeCostingUnit(unit);
+  const normalizedUnit = [...select.options].some((option) => option.value === unit) ? unit : PurchasePricing.unit(unit) || "g";
+  if (![...select.options].some((option) => option.value === normalizedUnit)) select.add(new Option(normalizedUnit, normalizedUnit));
   select.value = normalizedUnit;
 }
 
-function normalizeCostingUnit(unit) {
-  if (unit === "g" || unit === "枚" || unit === "玉" || unit === "個" || unit === "人前" || unit === "食分") return unit;
-  if (["本", "pac", "缶", "ケース", "束"].includes(unit)) return "枚";
-  return "g";
-}
-
 function syncIngredientRowFromItem(row) {
-  refreshIngredientRowFromLinkedItem(row, { overwriteName: true });
-}
-
-function refreshIngredientRowFromLinkedItem(row, { overwriteName = true } = {}) {
   const item = items.find((entry) => entry.id === row.querySelector(".ingredient-item").value);
   if (!item) return;
 
-  if (overwriteName || !row.querySelector(".ingredient-name").value.trim()) {
-    row.querySelector(".ingredient-name").value = item.name;
-  }
+  const unitSelect = row.querySelector(".ingredient-unit");
+  const stockUnit = PurchasePricing.unit(item.unit);
+  if (stockUnit && ![...unitSelect.options].some((option) => option.value === stockUnit)) unitSelect.add(new Option(stockUnit, stockUnit));
+  row.querySelector(".ingredient-name").value = item.name;
   const unitPriceInput = row.querySelector(".ingredient-unit-price");
-  const costingUnitPrice = getItemCostingUnitPrice(item);
-  unitPriceInput.value = costingUnitPrice || "";
-  setIngredientUnit(row.querySelector(".ingredient-unit"), Number(item.gramPrice) > 0 ? "g" : item.unit);
+  unitPriceInput.value = "";
   row.querySelector(".ingredient-cost").value = "";
   updateIngredientRowTotal(row);
 }
@@ -2583,13 +2604,13 @@ function syncIngredientRowFromSearch(row) {
 }
 
 function updateIngredientRowTotal(row) {
-  const quantity = Number(row.querySelector(".ingredient-quantity").value) || 0;
-  const enteredUnitPrice = Number(row.querySelector(".ingredient-unit-price").value) || 0;
-  const item = items.find((entry) => entry.id === row.querySelector(".ingredient-item").value);
-  const itemCostingPrice = getItemCostingUnitPrice(item);
-  const unitPrice = enteredUnitPrice > 0 ? enteredUnitPrice : itemCostingPrice;
-  const total = quantity * unitPrice;
-  row.querySelector(".ingredient-row-total strong").textContent = yen.format(total);
+  const ingredient = Object.fromEntries(["itemId", "quantity", "unit", "unitPrice", "cost"].map((key) => {
+    const field = { itemId: "item", unitPrice: "unit-price" }[key] ?? key;
+    return [key, row.querySelector(`.ingredient-${field}`).value];
+  }));
+  const line = calculateIngredient(ingredient, new Set([editingCostingId]));
+  row.querySelector(".ingredient-row-total strong").textContent = `${yen.format(line.cost)}${line.purchaseMismatch ? "（単位要確認）" : ""}`;
+  row.querySelector(".ingredient-unit-price").placeholder = line.unitPrice > 0 ? `反映単価: ${line.unitPrice.toPrecision(6)}` : "在庫単価が使えない場合";
 }
 
 function getCostingFormIngredients() {
