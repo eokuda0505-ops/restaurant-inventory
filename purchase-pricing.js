@@ -36,7 +36,7 @@ const PurchasePricing = (() => {
     const b = metric(stock);
     if (!(amount > 0 && quantity > 0) || !bought || !stock) return null;
     const body = metric(contentUnit);
-    if (content > 0 && (!body || b || (a && a.base !== body.base))) return null;
+    if (content > 0 && (!body || (a && b) || (a && a.base !== body.base) || (b && b.base !== body.base))) return null;
     let stockQty;
     let baseQty = 0;
     let baseUnit = "";
@@ -51,6 +51,10 @@ const PurchasePricing = (() => {
         baseQty = quantity * content * body.factor;
         baseUnit = body.base;
       }
+    } else if (b && content > 0) {
+      baseQty = quantity * content * body.factor;
+      baseUnit = body.base;
+      stockQty = baseQty / b.factor;
     }
     const stockPrice = amount / stockQty;
     const basePrice = baseQty ? amount / baseQty : 0;
@@ -88,6 +92,88 @@ const PurchasePricing = (() => {
       gramPrice: item.purchaseBaseUnit === "g" && item.purchaseBasePrice > 0 ? Number(item.purchaseBasePrice) : price && weight ? price / weight : null };
   }
 
+  function deliveryLayout(tsv) {
+    const words = String(tsv ?? "").split(/\r?\n/u).flatMap((line) => {
+      const [level, , , , , , x, y, width, height, , text] = line.split("\t");
+      return level === "5" && text ? [{ text: text.normalize("NFKC"), x: +x + +width / 2, y: +y + +height / 2 }] : [];
+    });
+    const right = Math.max(1, ...words.map((word) => word.x));
+    const header = words.find((word) => word.text === "商品名" || (word.text === "商品" && words.some((other) => other.text === "名" && Math.abs(other.y - word.y) < right * 0.014 && other.x > word.x && other.x - word.x < right * 0.07)));
+    const amount = header && words.find((word) => word.text === "金額" && Math.abs(word.y - header.y) < right * 0.025 && word.x > header.x);
+    const code = header && words.find((word) => word.text === "商品" && word.x < header.x && Math.abs(word.y - header.y) < right * 0.045);
+    if (!header || !amount || !code) return [];
+    const span = amount.x - code.x;
+    const rows = words.filter((word) => /^0[0-9]{4}$/u.test(word.text) && Math.abs(word.x - code.x) < span * 0.06 && word.y > header.y + span * 0.04);
+    return rows.sort((a, b) => a.y - b.y).slice(0, 20).map((row) => {
+      const region = (left, right, top, bottom) => ({ x: code.x + span * left, y: row.y + span * top, width: span * (right - left), height: span * (bottom - top) });
+      return {
+        name: region(0.124, 0.34, -0.003, 0.021),
+        weight: region(0.286, 0.479, -0.024, 0.001),
+        cases: region(0.60, 0.644, 0.010, 0.034),
+        quantity: region(0.714, 0.738, 0.012, 0.031),
+        unitPrice: region(0.866, 0.92, 0.012, 0.033),
+        amount: region(0.982, 1.075, 0.011, 0.032)
+      };
+    });
+  }
+
+  function deliveryLine(cells) {
+    const text = (value) => String(value ?? "").normalize("NFKC").trim();
+    const number = (value) => {
+      const clean = text(value).replace(/\s+/gu, "");
+      return /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/u.test(clean) ? Number(clean.replaceAll(",", "")) : 0;
+    };
+    const name = text(cells.name).replace(/\s{2,}\d$/u, "").replace(/\s+/gu, "");
+    const quantity = number(cells.quantity);
+    const unitPrice = number(cells.unitPrice);
+    const amount = quantity * unitPrice;
+    if (!/\p{L}{2}/u.test(name) || quantity <= 0 || unitPrice <= 0 || text(cells.cases) || !Number.isSafeInteger(amount) || amount > 1000000000) return null;
+    return { name, quantity, amount, unit: "個", content: packageContent(text(cells.weight)), verifyAmount: number(cells.amount) !== amount };
+  }
+
+  function deliveryCell(image, region, createCanvas) {
+    const scale = Math.max(1, 96 / region.height);
+    const margin = 12;
+    const canvas = createCanvas(Math.ceil(region.width * scale) + margin * 2, Math.ceil(region.height * scale) + margin * 2);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "white";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, region.x, region.y, region.width, region.height, margin, margin, region.width * scale, region.height * scale);
+    const pixels = context.getImageData(margin, margin, Math.floor(region.width * scale), Math.floor(region.height * scale));
+    const data = pixels.data;
+    const levels = new Uint32Array(256);
+    for (let index = 0; index < data.length; index += 4) levels[Math.round((data[index] * 3 + data[index + 1] * 6 + data[index + 2]) / 10)]++;
+    const percentile = (fraction) => {
+      let count = 0;
+      for (let value = 0; value < levels.length; value++) {
+        count += levels[value];
+        if (count >= data.length / 4 * fraction) return value;
+      }
+      return 255;
+    };
+    const white = percentile(0.8);
+    const black = Math.min(white - 30, percentile(0.04));
+    for (let index = 0; index < data.length; index += 4) {
+      const value = ((data[index] * 3 + data[index + 1] * 6 + data[index + 2]) / 10 - black) * 255 / (white - black);
+      data[index] = data[index + 1] = data[index + 2] = value;
+    }
+    context.putImageData(pixels, margin, margin);
+    return canvas;
+  }
+
+  async function readDelivery(tsv, image, createCanvas, recognize) {
+    const entries = [];
+    for (const layout of deliveryLayout(tsv)) {
+      const cells = {};
+      for (const [key, region] of Object.entries(layout)) {
+        cells[key] = await recognize(deliveryCell(image, region, createCanvas), key);
+      }
+      const entry = deliveryLine(cells);
+      if (entry) entries.push(entry);
+    }
+    return entries;
+  }
+
   function parseText(text) {
     const amountPattern = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?";
     const amountAtEnd = new RegExp(`(?:\\s+|[¥\\\\])(?:[¥\\\\]\\s*)?(${amountPattern})\\s*(?:円)?\\s*[*※]?\\s*$`, "u");
@@ -99,6 +185,7 @@ const PurchasePricing = (() => {
       const match = amountAtEnd.exec(line);
       if (!match || ignored.test(line)) return [];
       let name = line.slice(0, match.index).trim();
+      if (/[\u2012-\u2015_─]{2,}|[|]{2,}/u.test(name) || !/(?:\p{L}{2}|\p{Script=Han})/u.test(name.replace(/\s+/gu, ""))) return [];
       let qty = quantityAtEnd.exec(name);
       const amount = numeric(match[1]);
       const unitPrice = !qty && amountAtEnd.exec(name);
@@ -115,5 +202,5 @@ const PurchasePricing = (() => {
     }).slice(0, 100);
   }
 
-  return { unit, metric, convertPrice, quote, recipePrice, parseText, packageContent, catalogEntry };
+  return { unit, metric, convertPrice, quote, recipePrice, parseText, packageContent, catalogEntry, deliveryLayout, deliveryLine, readDelivery };
 })();

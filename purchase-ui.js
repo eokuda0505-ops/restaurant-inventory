@@ -69,7 +69,7 @@
         <label>数量<input data-field="quantity" type="number" inputmode="decimal" min="0.000001" max="1000000000" step="any" required></label>
         <label>仕入単位<select data-field="unit" required></select></label>
         <label>合計金額（円）<input data-field="amount" type="number" inputmode="decimal" min="0.000001" max="1000000000" step="any" required></label>
-        <label data-content>在庫1単位の内容量<input data-field="content" type="number" inputmode="decimal" min="0.000001" step="any"></label>
+        <label data-content><span data-content-label>在庫1単位の内容量</span><input data-field="content" type="number" inputmode="decimal" min="0.000001" step="any"></label>
         <label data-content>内容量の単位<select data-field="contentUnit"><option value="g">g</option><option value="ml">ml</option></select></label>
       </div>
       <div class="purchase-line-bottom">
@@ -83,7 +83,7 @@
     input.newUnit.value = draft.unit || "";
     const source = row.querySelector("[data-source]");
     if (draft.name) {
-      source.textContent = `読取: ${draft.name}`;
+      source.textContent = `読取: ${draft.name}${draft.verifyAmount ? "（金額は数量×単価で計算。原本の金額欄と照合してください）" : ""}`;
       source.hidden = false;
       input.newName.value = draft.name.slice(0, 80);
       const matches = [...options].filter(([, item]) => searchKey(item.name) === searchKey(draft.name));
@@ -92,7 +92,7 @@
         const supplierMatches = matches.filter(([, item]) => searchKey(item.supplier) === searchKey(fields.supplier.value));
         if (supplierMatches.length === 1) input.item.value = supplierMatches[0][0];
       }
-      const content = PurchasePricing.packageContent(draft.name);
+      const content = draft.content ?? PurchasePricing.packageContent(draft.name);
       if (content) {
         input.content.value = content.quantity;
         input.contentUnit.value = content.unit;
@@ -118,17 +118,19 @@
     } : null) : options.get(input.item.value);
     const stockUnit = PurchasePricing.unit(item?.unit);
     const currentUnit = preferredUnit ?? input.unit.value;
-    const units = [...new Set([stockUnit, currentUnit, "g", "kg", "ml", "L"].filter(Boolean))];
+    const stockMetric = PurchasePricing.metric(stockUnit);
+    const units = [...new Set([stockUnit, currentUnit, ...(stockMetric ? ["個"] : []), "g", "kg", "ml", "L"].filter(Boolean))];
     if (input.unit.options.length !== units.length + 1 || units.some((unit, index) => input.unit.options[index + 1]?.value !== unit)) {
       input.unit.replaceChildren(new Option("選択", ""), ...units.map((unit) => new Option(unit, unit)));
     }
     input.unit.value = currentUnit;
-    const canUseContent = Boolean(item && !PurchasePricing.metric(stockUnit));
+    const purchaseMetric = PurchasePricing.metric(input.unit.value);
+    const canUseContent = Boolean(item && (!stockMetric || (input.unit.value && !purchaseMetric)));
+    row.querySelector("[data-content-label]").textContent = stockMetric ? "仕入1単位の内容量" : "在庫1単位の内容量";
     row.querySelectorAll("[data-content]").forEach((label) => { label.hidden = !canUseContent; });
     input.content.disabled = busy || !canUseContent;
     input.contentUnit.disabled = busy || !canUseContent;
-    const purchaseMetric = PurchasePricing.metric(input.unit.value);
-    if (purchaseMetric && !input.content.value) input.contentUnit.value = purchaseMetric.base;
+    if ((purchaseMetric || stockMetric) && !input.content.value) input.contentUnit.value = (purchaseMetric || stockMetric).base;
     input.item.setCustomValidity(!isNew && input.item.value && !item ? "候補から在庫品目を選んでください。" : "");
 
     const quote = item && PurchasePricing.quote({
@@ -202,11 +204,20 @@
         const ocr = await loadOcr();
         await preview.decode();
         if (cancelled) return null;
-        const scale = Math.min(1, 3200 / Math.max(preview.naturalWidth, preview.naturalHeight));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(preview.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(preview.naturalHeight * scale));
-        canvas.getContext("2d").drawImage(preview, 0, 0, canvas.width, canvas.height);
+        const createCanvas = (width, height) => {
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          return canvas;
+        };
+        const resized = (maxSide) => {
+          const scale = Math.min(1, maxSide / Math.max(preview.naturalWidth, preview.naturalHeight));
+          const canvas = createCanvas(Math.max(1, Math.round(preview.naturalWidth * scale)), Math.max(1, Math.round(preview.naturalHeight * scale)));
+          const context = canvas.getContext("2d");
+          context.imageSmoothingQuality = "high";
+          context.drawImage(preview, 0, 0, canvas.width, canvas.height);
+          return canvas;
+        };
         worker = await ocr.createWorker(["jpn", "eng"], 1, {
           errorHandler: fail,
           logger: (message) => {
@@ -214,19 +225,35 @@
           }
         });
         if (cancelled) return worker.terminate();
+        if (preview.naturalWidth > preview.naturalHeight) {
+          const canvas = resized(1700);
+          await worker.setParameters({ preserve_interword_spaces: "1", tessedit_pageseg_mode: "11" });
+          const { data } = await worker.recognize(canvas, {}, { text: true, tsv: true });
+          if (/(?:広|廣)栄株式会社/u.test(searchKey(data.text))) {
+            const drafts = await PurchasePricing.readDelivery(data.tsv, canvas, createCanvas, async (cell, key) => {
+              await worker.setParameters({
+                tessedit_pageseg_mode: key === "quantity" ? "10" : "7",
+                tessedit_char_whitelist: ["cases", "quantity", "unitPrice", "amount"].includes(key) ? "0123456789," : ""
+              });
+              return (await worker.recognize(cell)).data.text;
+            });
+            return { text: data.text, drafts, supplier: "広栄株式会社" };
+          }
+        }
         await worker.setParameters({ preserve_interword_spaces: "1", tessedit_pageseg_mode: "6" });
-        return worker.recognize(canvas);
+        const { data } = await worker.recognize(resized(3200));
+        return { text: data.text, drafts: PurchasePricing.parseText(data.text) };
       };
-      const { data } = await Promise.race([readPhoto(), failed]);
-      receiptText.value = data.text;
-      $("purchaseTextDetails").hidden = !data.text.trim();
-      const drafts = PurchasePricing.parseText(data.text);
+      const result = await Promise.race([readPhoto(), failed]);
+      receiptText.value = result.text;
+      $("purchaseTextDetails").hidden = !result.text.trim();
+      const { drafts } = result;
       if (drafts.length) {
         if (!fields.supplier.value.trim()) {
-          const header = data.text.split(/\r?\n/u).filter((line) => line.trim()).slice(0, 8).map(searchKey);
+          const header = result.text.split(/\r?\n/u).filter((line) => line.trim()).slice(0, 8).map(searchKey);
           const suppliers = [...new Set([...options.values()].map((item) => item.supplier).filter((supplier) => searchKey(supplier).length > 1))];
           const matches = suppliers.filter((supplier) => header.includes(searchKey(supplier)));
-          if (matches.length === 1) fields.supplier.value = matches[0];
+          if (result.supplier || matches.length === 1) fields.supplier.value = result.supplier || matches[0];
         }
         lines.replaceChildren();
         drafts.forEach(addRow);
