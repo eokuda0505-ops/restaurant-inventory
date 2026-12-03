@@ -11,6 +11,9 @@
   const receiptText = $("purchaseText");
   const historyDialog = $("purchaseHistoryDialog");
   const historyList = $("purchaseHistoryList");
+  const catalog = $("purchaseCatalogDialog");
+  const catalogSearch = $("purchaseCatalogSearch");
+  const catalogRows = $("purchaseCatalogRows");
   const priceFormat = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 6 });
   let previewUrl;
   let options;
@@ -18,6 +21,7 @@
   let batchId;
   let busy = false;
   let ocrLibrary;
+  let returnToCatalog = false;
 
   const formatPrice = (price, unit) => `¥${priceFormat.format(price)} / ${unit}`;
   const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
@@ -25,6 +29,7 @@
   const contextKey = () => JSON.stringify([currentUser?.id, currentStore?.id]);
   const controls = (row) => Object.fromEntries([...row.querySelectorAll("[data-field]")].map((input) => [input.dataset.field, input]));
   const allRows = () => [...lines.children];
+  const searchKey = (value) => String(value ?? "").normalize("NFKC").replace(/\s/gu, "").toLowerCase();
 
   function invalidateConfirmation() {
     fields.confirmed.checked = false;
@@ -51,11 +56,16 @@
     if (lines.children.length >= 100) return;
     const row = document.createElement("fieldset");
     row.className = "purchase-line";
+    row.dataset.newId = crypto.randomUUID();
     row.innerHTML = `
       <legend>仕入明細</legend>
       <p class="purchase-source" data-source hidden></p>
       <div class="purchase-line-fields">
-        <label class="purchase-item">在庫品目<input data-field="item" list="purchaseInventoryOptions" autocomplete="off" placeholder="品目名・仕入先で検索" required></label>
+        <label class="purchase-item" data-existing>在庫品目<input data-field="item" list="purchaseInventoryOptions" autocomplete="off" placeholder="品目名・仕入先で検索" required></label>
+        <label class="purchase-confirm purchase-item"><input data-field="newProduct" type="checkbox"> 新しい品目として登録</label>
+        <label data-new class="purchase-item" hidden>品名<input data-field="newName" maxlength="80" required></label>
+        <label data-new hidden>カテゴリー<select data-field="newCategory" required></select></label>
+        <label data-new hidden>在庫単位<select data-field="newUnit" required></select></label>
         <label>数量<input data-field="quantity" type="number" inputmode="decimal" min="0.000001" max="1000000000" step="any" required></label>
         <label>仕入単位<select data-field="unit" required></select></label>
         <label>合計金額（円）<input data-field="amount" type="number" inputmode="decimal" min="0.000001" max="1000000000" step="any" required></label>
@@ -67,13 +77,26 @@
         <button type="button" class="icon-button" data-remove title="明細を削除" aria-label="明細を削除">×</button>
       </div>`;
     const input = controls(row);
+    input.newCategory.replaceChildren(new Option("選択", ""), ...categoryOptions.filter((category) => category !== "仕込み品").map((option) => new Option(option, option)));
+    const newUnits = [...new Set([...unitOptions, "個", "袋", "箱", "本", "枚", "束", "pac", "g", "kg", "ml", "L", draft.unit].filter(Boolean).map(PurchasePricing.unit))];
+    input.newUnit.replaceChildren(new Option("選択", ""), ...newUnits.map((option) => new Option(option, option)));
+    input.newUnit.value = draft.unit || "";
     const source = row.querySelector("[data-source]");
     if (draft.name) {
       source.textContent = `読取: ${draft.name}`;
       source.hidden = false;
-      const key = (value) => value.normalize("NFKC").replace(/\s/gu, "").toLowerCase();
-      const matches = [...options].filter(([, item]) => key(item.name) === key(draft.name));
+      input.newName.value = draft.name.slice(0, 80);
+      const matches = [...options].filter(([, item]) => searchKey(item.name) === searchKey(draft.name));
       if (matches.length === 1) input.item.value = matches[0][0];
+      if (matches.length > 1 && fields.supplier.value.trim()) {
+        const supplierMatches = matches.filter(([, item]) => searchKey(item.supplier) === searchKey(fields.supplier.value));
+        if (supplierMatches.length === 1) input.item.value = supplierMatches[0][0];
+      }
+      const content = PurchasePricing.packageContent(draft.name);
+      if (content) {
+        input.content.value = content.quantity;
+        input.contentUnit.value = content.unit;
+      }
     }
     input.quantity.value = draft.quantity ?? "";
     input.amount.value = draft.amount ?? "";
@@ -84,7 +107,15 @@
 
   function updateRow(row, preferredUnit) {
     const input = controls(row);
-    const item = options.get(input.item.value);
+    const isNew = input.newProduct.checked;
+    row.querySelectorAll("[data-new]").forEach((label) => { label.hidden = !isNew; });
+    [input.newName, input.newCategory, input.newUnit].forEach((field) => { field.disabled = busy || !isNew; });
+    row.querySelector("[data-existing]").hidden = isNew;
+    input.item.disabled = busy || isNew;
+    const item = isNew ? (input.newName.value.trim() && input.newUnit.value && input.newCategory.value ? {
+      id: row.dataset.newId, name: input.newName.value.trim(), unit: input.newUnit.value, dbUnit: input.newUnit.value,
+      category: input.newCategory.value, isNew: true
+    } : null) : options.get(input.item.value);
     const stockUnit = PurchasePricing.unit(item?.unit);
     const currentUnit = preferredUnit ?? input.unit.value;
     const units = [...new Set([stockUnit, currentUnit, "g", "kg", "ml", "L"].filter(Boolean))];
@@ -94,11 +125,11 @@
     input.unit.value = currentUnit;
     const canUseContent = Boolean(item && !PurchasePricing.metric(stockUnit));
     row.querySelectorAll("[data-content]").forEach((label) => { label.hidden = !canUseContent; });
-    input.content.disabled = !canUseContent;
-    input.contentUnit.disabled = !canUseContent;
+    input.content.disabled = busy || !canUseContent;
+    input.contentUnit.disabled = busy || !canUseContent;
     const purchaseMetric = PurchasePricing.metric(input.unit.value);
-    if (purchaseMetric) input.contentUnit.value = purchaseMetric.base;
-    input.item.setCustomValidity(input.item.value && !item ? "候補から在庫品目を選んでください。" : "");
+    if (purchaseMetric && !input.content.value) input.contentUnit.value = purchaseMetric.base;
+    input.item.setCustomValidity(!isNew && input.item.value && !item ? "候補から在庫品目を選んでください。" : "");
 
     const quote = item && PurchasePricing.quote({
       amount: input.amount.value, quantity: input.quantity.value, purchaseUnit: input.unit.value,
@@ -112,15 +143,17 @@
     }
     output.textContent = item && input.unit.value && input.amount.value && input.quantity.value
       ? `在庫単位「${stockUnit}」に換算できません。仕入単位または内容量を確認してください。`
-      : item ? `在庫単位: ${stockUnit}` : "在庫品目を選択してください。";
+      : item ? `在庫単位: ${stockUnit}` : isNew ? "品名・カテゴリー・在庫単位を入力してください。" : "在庫品目を選択してください。";
     return null;
   }
 
-  function open() {
+  function open(fromCatalog = false) {
     if (!supabaseClient || !currentUser || (tenancyEnabled && !currentStore)) {
       alert("仕入単価を反映するには、店舗を選んでログインしてください。");
       return;
     }
+    returnToCatalog = fromCatalog;
+    if (fromCatalog) catalog.close();
     context = contextKey();
     form.reset();
     resetPhoto();
@@ -134,7 +167,7 @@
     fields.purchasedOn.value = today();
     fields.purchasedOn.max = today();
     invalidateConfirmation();
-    setStatus(options.size ? "" : "先に在庫マスターに品目を登録してください。");
+    setStatus("");
     addRow();
     dialog.showModal();
   }
@@ -153,7 +186,7 @@
   async function scan() {
     const file = fields.photo.files[0];
     if (!file || !previewUrl) return setStatus("先に伝票の写真を選んでください。");
-    if (allRows().some((row) => controls(row).amount.value || controls(row).item.value) && !confirm("現在の明細を読み取った内容で置き換えますか？")) return;
+    if (allRows().some((row) => controls(row).amount.value || controls(row).item.value || controls(row).newName.value) && !confirm("現在の明細を読み取った内容で置き換えますか？")) return;
     setBusy(true);
     setStatus("読み取りを準備中…");
     let worker;
@@ -189,6 +222,12 @@
       $("purchaseTextDetails").hidden = !data.text.trim();
       const drafts = PurchasePricing.parseText(data.text);
       if (drafts.length) {
+        if (!fields.supplier.value.trim()) {
+          const header = data.text.split(/\r?\n/u).filter((line) => line.trim()).slice(0, 8).map(searchKey);
+          const suppliers = [...new Set([...options.values()].map((item) => item.supplier).filter((supplier) => searchKey(supplier).length > 1))];
+          const matches = suppliers.filter((supplier) => header.includes(searchKey(supplier)));
+          if (matches.length === 1) fields.supplier.value = matches[0];
+        }
         lines.replaceChildren();
         drafts.forEach(addRow);
       }
@@ -212,6 +251,11 @@
     const drafts = allRows().map((row) => updateRow(row));
     if (!drafts.length || drafts.some((line) => !line)) return setStatus("すべての明細の在庫品目・数量・単位・合計金額を確認してください。");
     if (new Set(drafts.map(({ item }) => item.id)).size !== drafts.length) return setStatus("同じ品目は、数量と金額を合算して1行にまとめてください。");
+    const newCount = drafts.filter(({ item }) => item.isNew).length;
+    if (newCount && !fields.supplier.value.trim()) {
+      setStatus("新規品目を登録するには仕入先を入力してください。");
+      return fields.supplier.focus();
+    }
     if (!fields.confirmed.checked) return setStatus("原本との照合を確認してください。");
     const file = fields.photo.files[0];
     setBusy(true);
@@ -220,7 +264,7 @@
     try {
       const photoHash = file ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()))].map((byte) => byte.toString(16).padStart(2, "0")).join("") : null;
       if (contextKey() !== context || !currentUser) throw new Error("店舗またはログイン状態が変わりました。");
-      const { data, error } = await supabaseClient.rpc("apply_inventory_purchase_prices", {
+      const { data, error } = await supabaseClient.rpc("apply_inventory_purchase_catalog", {
         p_store_key: currentStore?.id ?? "",
         p_batch_id: batchId,
         p_purchased_on: fields.purchasedOn.value,
@@ -229,23 +273,26 @@
         p_photo_hash: photoHash,
         p_lines: drafts.map(({ item, quote, amount, quantity, purchaseUnit }) => ({
           item_id: item.id, stock_unit: item.dbUnit, purchase_unit: purchaseUnit, amount, quantity,
-          stock_quantity: quote.stockQty, base_unit: quote.baseUnit, base_quantity: quote.baseQty
+          stock_quantity: quote.stockQty, base_unit: quote.baseUnit, base_quantity: quote.baseQty,
+          ...(item.isNew ? { new_name: item.name, new_category: item.category } : {})
         }))
       });
-      if (error) throw new Error(error.code === "PGRST202" ? "Supabaseに仕入単価の設定がありません。設定用SQLを実行してください。" : error.message);
+      if (error) throw new Error(error.code === "PGRST202" ? "Supabaseで仕入商品一覧の設定用SQLを実行してください。" : error.message);
       if (contextKey() === context) {
         const updates = new Map(data.map((row) => [row.id, normalizeItem(fromDbItem(row))]));
         // Merge only pricing fields; the receipt never changes the current stock count.
         items = items.map((item) => {
           const price = updates.get(item.id);
           if (!price) return item;
-          const { unitPrice, gramPrice, purchasePricedOn, purchaseStockUnit, purchaseStockPrice, purchaseBaseUnit, purchaseBasePrice } = price;
-          return { ...item, unitPrice, gramPrice, purchasePricedOn, purchaseStockUnit, purchaseStockPrice, purchaseBaseUnit, purchaseBasePrice };
+          updates.delete(item.id);
+          const { unitPrice, gramPrice, purchasePricedOn, purchaseStockUnit, purchaseStockPrice, purchaseBaseUnit, purchaseBasePrice, purchaseLastSupplier } = price;
+          return { ...item, unitPrice, gramPrice, purchasePricedOn, purchaseStockUnit, purchaseStockPrice, purchaseBaseUnit, purchaseBasePrice, purchaseLastSupplier };
         });
+        items.push(...updates.values());
         render();
       }
       dialog.close();
-      alert(`${drafts.length}品目の単価を更新しました。原価計算には、紐付け済みで単位が合う材料から反映されます。`);
+      alert(`${drafts.length}品目を仕入商品一覧に反映しました${newCount ? `（新規 ${newCount}品目）` : ""}。`);
     } catch (error) {
       setStatus(`反映できませんでした: ${error.message}`);
     } finally {
@@ -277,11 +324,57 @@
     }
   }
 
-  $("openPurchasePricing").addEventListener("click", open);
+  function visibleCatalogEntries() {
+    const query = searchKey(catalogSearch.value);
+    return items.filter((item) => item.category !== "仕込み品").map(PurchasePricing.catalogEntry)
+      .filter((row) => !query || searchKey(`${row.supplier ?? ""} ${row.name}`).includes(query))
+      .sort((a, b) => (a.supplier || "").localeCompare(b.supplier || "", "ja") || a.name.localeCompare(b.name, "ja"));
+  }
+
+  function renderCatalog() {
+    const entries = visibleCatalogEntries();
+    $("purchaseCatalogCount").textContent = entries.length ? `${entries.length}件` : "該当する商品はありません。";
+    $("exportPurchaseCatalog").disabled = !entries.length;
+    catalogRows.innerHTML = entries.map((row) => `<tr>${[
+      row.supplier || "—", row.name, row.unit, row.price == null ? "—" : `¥${priceFormat.format(row.price)}`,
+      row.weight == null ? "—" : `${priceFormat.format(row.weight)} g`, row.gramPrice == null ? "—" : `¥${priceFormat.format(row.gramPrice)}`
+    ].map((entry) => `<td>${escapeHtml(entry)}</td>`).join("")}</tr>`).join("");
+  }
+
+  function openCatalog(reset = true) {
+    if (reset) catalogSearch.value = "";
+    renderCatalog();
+    catalog.showModal();
+  }
+
+  function exportCatalog() {
+    const spreadsheetText = (value) => /^[\s]*[=+@-]/u.test(String(value)) ? `'${value}` : value;
+    const rows = [["仕入先", "品名", "単位", "単価（円）", "重量（g/単位）", "g単価（円）"], ...visibleCatalogEntries().map((row) => [
+      ...[row.supplier, row.name, row.unit].map(spreadsheetText), row.price, row.weight == null ? null : Number(row.weight.toFixed(6)), row.gramPrice
+    ])];
+    const url = URL.createObjectURL(new Blob(["\uFEFF", rows.map((row) => row.map(csvCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `仕入商品一覧-${today()}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  $("openPurchasePricing").addEventListener("click", () => open());
+  $("openPurchaseCatalog").addEventListener("click", () => openCatalog());
+  $("openPurchaseCatalogFromInventory").addEventListener("click", () => openCatalog());
+  $("readFromPurchaseCatalog").addEventListener("click", () => open(true));
+  $("exportPurchaseCatalog").addEventListener("click", exportCatalog);
+  catalogSearch.addEventListener("input", renderCatalog);
+  document.addEventListener("purchaseCatalogChanged", () => { if (catalog.open) renderCatalog(); });
   $("openPurchaseHistory").addEventListener("click", openHistory);
   $("closePurchase").addEventListener("click", () => { if (!busy) dialog.close(); });
   dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
-  dialog.addEventListener("close", resetPhoto);
+  dialog.addEventListener("close", () => {
+    resetPhoto();
+    if (returnToCatalog && contextKey() === context) openCatalog(false);
+    returnToCatalog = false;
+  });
   $("scanPurchase").addEventListener("click", scan);
   $("addPurchaseLine").addEventListener("click", () => {
     const row = addRow();
@@ -309,7 +402,8 @@
     if (row) {
       const input = controls(row);
       const item = options.get(input.item.value);
-      updateRow(row, event.target === input.item && item && !input.unit.value ? PurchasePricing.unit(item.unit) : undefined);
+      const defaultUnit = input.newProduct.checked ? input.newUnit.value : item?.unit;
+      updateRow(row, defaultUnit && !input.unit.value && [input.item, input.newProduct, input.newUnit].includes(event.target) ? PurchasePricing.unit(defaultUnit) : undefined);
     }
   });
   lines.addEventListener("click", (event) => {

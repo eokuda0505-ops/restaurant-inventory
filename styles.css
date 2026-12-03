@@ -1043,6 +1043,18 @@ dialog::backdrop {
 .purchase-confirm input { width: auto; margin: 4px 0 0; }
 .purchase-warning { display: block; color: var(--warning); margin: 6px 0; }
 
+.purchase-catalog-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+
+.purchase-catalog-toolbar label { flex: 1 1 180px; }
+.purchase-catalog-table { overflow-x: auto; }
+.purchase-catalog-table table { min-width: 580px; }
+.purchase-catalog-table td:nth-child(n+3), .purchase-catalog-table th:nth-child(n+3) { white-space: nowrap; }
+
 .purchase-history-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr);

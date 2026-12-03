@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>店舗在庫管理</title>
-  <link rel="stylesheet" href="styles.css?v=purchase-pricing-1">
+  <link rel="stylesheet" href="styles.css?v=purchase-catalog-1">
 </head>
 <body>
   <main class="app-shell">
@@ -111,6 +111,7 @@
             <option value="out">在庫切れのみ</option>
           </select>
         </label>
+        <button class="ghost-button full-button" id="openPurchaseCatalogFromInventory" type="button">仕入商品一覧</button>
       </aside>
 
       <section class="inventory-area">
@@ -263,6 +264,7 @@
           </select>
         </label>
         <button class="primary-button full-button" id="openPurchasePricing" type="button">伝票・レシート読取</button>
+        <button class="ghost-button full-button" id="openPurchaseCatalog" type="button">仕入商品一覧</button>
         <button class="ghost-button full-button" id="openPurchaseHistory" type="button">仕入単価履歴</button>
         <button class="primary-button full-button" id="openCostingForm" type="button">メニュー原価を追加</button>
         <button class="ghost-button full-button" id="exportCostingCsv" type="button">原価一覧CSV</button>
@@ -615,11 +617,31 @@
     </div>
   </dialog>
 
+  <dialog class="purchase-dialog" id="purchaseCatalogDialog" aria-labelledby="purchaseCatalogTitle">
+    <div class="item-form">
+      <div class="panel-header">
+        <h2 id="purchaseCatalogTitle">仕入商品一覧</h2>
+        <form method="dialog"><button class="icon-button" type="submit" title="閉じる" aria-label="閉じる">×</button></form>
+      </div>
+      <div class="purchase-catalog-toolbar">
+        <label>検索<input id="purchaseCatalogSearch" type="search" placeholder="仕入先・品名"></label>
+        <button class="ghost-button" id="exportPurchaseCatalog" type="button">CSV出力</button>
+        <button class="primary-button" id="readFromPurchaseCatalog" type="button">伝票・レシート読取</button>
+      </div>
+      <p id="purchaseCatalogCount" class="purchase-notice" role="status"></p>
+      <div class="purchase-catalog-table" tabindex="0" aria-label="仕入商品一覧表">
+        <table>
+          <thead><tr><th scope="col">仕入先</th><th scope="col">品名</th><th scope="col">単位</th><th scope="col">単価</th><th scope="col">重量 / 単位</th><th scope="col">g単価</th></tr></thead>
+          <tbody id="purchaseCatalogRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </dialog>
+
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="supabase-config.js"></script>
-  <script src="purchase-pricing.js?v=1"></script>
-  <script src="app.js?v=purchase-pricing-1"></script>
-  <script src="purchase-ui.js?v=1"></script>
+  <script src="purchase-pricing.js?v=catalog-1"></script>
+  <script src="app.js?v=purchase-catalog-1"></script>
+  <script src="purchase-ui.js?v=catalog-1"></script>
 </body>
 </html>
-<!-- Receipt feature deployment -->

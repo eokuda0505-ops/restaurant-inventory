@@ -68,6 +68,26 @@ const PurchasePricing = (() => {
     return convertPrice(item.gramPrice, "g", target) || convertPrice(item.unitPrice, item.unit, target);
   }
 
+  function packageContent(name) {
+    const values = [...String(name ?? "").normalize("NFKC").matchAll(/(^|[^\d.,])([0-9]+(?:\.[0-9]+)?)\s*(kg|ml|g|L)(?![a-z0-9.]|\s*[x×*])/giu)];
+    if (values.length !== 1) return null;
+    const [, , quantity, label] = values[0];
+    const { base, factor } = metric(label);
+    return Number(quantity) > 0 ? { quantity: Number(quantity) * factor, unit: base } : null;
+  }
+
+  function catalogEntry(item) {
+    const stockUnit = unit(item.unit);
+    const fixed = metric(stockUnit);
+    const price = Number(item.unitPrice) || null;
+    const noted = !item.purchasePricedOn && /(?:内容量|重量)\s*:?\s*([\d.]+\s*(?:kg|g))(?![a-z0-9.]|\s*[x×*])/iu.exec(String(item.note ?? "").normalize("NFKC"));
+    const purchasedWeight = item.purchaseBaseUnit === "g" && item.purchaseBasePrice > 0 && unit(item.purchaseStockUnit) === stockUnit
+      ? Number(item.purchaseStockPrice) / Number(item.purchaseBasePrice) : null;
+    const weight = fixed?.base === "g" ? fixed.factor : purchasedWeight || (noted ? packageContent(noted[1])?.quantity : null) || null;
+    return { supplier: item.purchaseLastSupplier || item.supplier, name: item.name, unit: stockUnit, price, weight,
+      gramPrice: item.purchaseBaseUnit === "g" && item.purchaseBasePrice > 0 ? Number(item.purchaseBasePrice) : price && weight ? price / weight : null };
+  }
+
   function parseText(text) {
     const amountPattern = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?";
     const amountAtEnd = new RegExp(`(?:\\s+|[¥\\\\])(?:[¥\\\\]\\s*)?(${amountPattern})\\s*(?:円)?\\s*[*※]?\\s*$`, "u");
@@ -95,5 +115,5 @@ const PurchasePricing = (() => {
     }).slice(0, 100);
   }
 
-  return { unit, metric, convertPrice, quote, recipePrice, parseText };
+  return { unit, metric, convertPrice, quote, recipePrice, parseText, packageContent, catalogEntry };
 })();

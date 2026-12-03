@@ -1037,6 +1037,7 @@ function normalizeItem(item) {
     purchaseStockPrice: Number(item.purchaseStockPrice) || 0,
     purchaseBaseUnit: item.purchaseBaseUnit ?? "",
     purchaseBasePrice: Number(item.purchaseBasePrice) || 0,
+    purchaseLastSupplier: item.purchaseLastSupplier ?? "",
     checkSortOrder: Number.isFinite(Number(item.checkSortOrder)) ? Number(item.checkSortOrder) : null,
     note: cleanNote(item.note)
   };
@@ -1402,6 +1403,7 @@ function fromDbItem(row) {
     purchaseStockPrice: row.purchase_stock_price,
     purchaseBaseUnit: row.purchase_base_unit,
     purchaseBasePrice: row.purchase_base_price,
+    purchaseLastSupplier: row.purchase_last_supplier,
     checkSortOrder: row.check_sort_order,
     note: row.note
   };
@@ -1529,6 +1531,7 @@ function render() {
   renderOrders();
   renderCostings();
   applyLanguage();
+  document.dispatchEvent(new Event("purchaseCatalogChanged"));
 }
 
 function formatVisibleCount(count) {
