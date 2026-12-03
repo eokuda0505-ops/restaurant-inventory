@@ -7,8 +7,10 @@
   const fields = form.elements;
   const lines = $("purchaseLines");
   const status = $("purchaseStatus");
+  const scanStatus = $("purchaseScanStatus");
   const preview = $("purchasePreview");
-  const receiptText = $("purchaseText");
+  const review = $("purchaseReview");
+  const retry = $("purchaseRetry");
   const historyDialog = $("purchaseHistoryDialog");
   const historyList = $("purchaseHistoryList");
   const catalog = $("purchaseCatalogDialog");
@@ -41,15 +43,25 @@
     previewUrl = null;
     preview.removeAttribute("src");
     preview.hidden = true;
-    receiptText.value = "";
-    $("purchaseTextDetails").hidden = true;
-    $("purchaseTextDetails").open = false;
+    retry.hidden = true;
+    retry.open = false;
+    $("purchaseExtraLines").open = false;
+    review.hidden = true;
+    lines.replaceChildren();
+    scanStatus.textContent = "";
+    setStatus("");
   }
 
   function setBusy(value) {
     busy = value;
     [...form.elements].forEach((control) => { control.disabled = value; });
+    synchronizeReviewControls();
     form.setAttribute("aria-busy", String(value));
+  }
+
+  function synchronizeReviewControls() {
+    [fields.purchasedOn, fields.supplier, fields.confirmed, $("addPurchaseLine")].forEach((control) => { control.disabled = busy || review.hidden; });
+    $("savePurchase").disabled = busy || review.hidden || !lines.children.length;
   }
 
   function addRow(draft = {}) {
@@ -159,7 +171,7 @@
     context = contextKey();
     form.reset();
     resetPhoto();
-    lines.replaceChildren();
+    synchronizeReviewControls();
     options = new Map();
     items.filter((item) => item.category !== "仕込み品").forEach((item) => {
       const label = [item.name, item.supplier, item.sku, item.unit].filter(Boolean).join(" / ");
@@ -169,12 +181,11 @@
     fields.purchasedOn.value = today();
     fields.purchasedOn.max = today();
     invalidateConfirmation();
-    setStatus("");
-    addRow();
     dialog.showModal();
   }
 
   function loadOcr() {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
     ocrLibrary ??= new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js";
@@ -186,11 +197,17 @@
   }
 
   async function scan() {
+    if (busy) return;
     const file = fields.photo.files[0];
-    if (!file || !previewUrl) return setStatus("先に伝票の写真を選んでください。");
-    if (allRows().some((row) => controls(row).amount.value || controls(row).item.value || controls(row).newName.value) && !confirm("現在の明細を読み取った内容で置き換えますか？")) return;
+    if (!file || !previewUrl) { scanStatus.textContent = "伝票の写真を選んでください。"; return; }
+    review.hidden = true;
+    retry.hidden = true;
+    retry.open = false;
+    lines.replaceChildren();
+    setStatus("");
     setBusy(true);
-    setStatus("読み取りを準備中…");
+    scanStatus.textContent = "読み取りを準備中…";
+    const forceKoei = fields.receiptFormat.value === "koei";
     let worker;
     let timer;
     let cancelled = false;
@@ -221,20 +238,22 @@
         worker = await ocr.createWorker(["jpn", "eng"], 1, {
           errorHandler: fail,
           logger: (message) => {
-            if (!cancelled && message.status === "recognizing text") setStatus(`読み取り中… ${Math.round(message.progress * 100)}%`);
+            if (!cancelled && message.status === "recognizing text") scanStatus.textContent = `読み取り中… ${Math.round(message.progress * 100)}%`;
           }
         });
         if (cancelled) return worker.terminate();
-        if (preview.naturalWidth > preview.naturalHeight) {
+        if (forceKoei || preview.naturalWidth > preview.naturalHeight) {
           const canvas = resized(1700);
           await worker.setParameters({ preserve_interword_spaces: "1", tessedit_pageseg_mode: "11" });
           const { data } = await worker.recognize(canvas, {}, { text: true, tsv: true });
-          if (/(?:広|廣)栄株式会社/u.test(searchKey(data.text))) {
-            const drafts = await PurchasePricing.readDelivery(data.tsv, canvas, createCanvas, async (cell, key) => {
-              await worker.setParameters({
-                tessedit_pageseg_mode: key === "quantity" ? "10" : "7",
-                tessedit_char_whitelist: ["cases", "quantity", "unitPrice", "amount"].includes(key) ? "0123456789," : ""
-              });
+          if (forceKoei || PurchasePricing.isKoeiDelivery(data.text)) {
+            let activeLanguage;
+            const drafts = await PurchasePricing.readKoeiDelivery(data.tsv, canvas, createCanvas, async (cell, { mode, whitelist, language }) => {
+              if (language && language !== activeLanguage) {
+                await worker.reinitialize(language);
+                activeLanguage = language;
+              }
+              await worker.setParameters({ tessedit_pageseg_mode: mode, tessedit_char_whitelist: whitelist });
               return (await worker.recognize(cell)).data.text;
             });
             return { text: data.text, drafts, supplier: "広栄株式会社" };
@@ -245,8 +264,6 @@
         return { text: data.text, drafts: PurchasePricing.parseText(data.text) };
       };
       const result = await Promise.race([readPhoto(), failed]);
-      receiptText.value = result.text;
-      $("purchaseTextDetails").hidden = !result.text.trim();
       const { drafts } = result;
       if (drafts.length) {
         if (!fields.supplier.value.trim()) {
@@ -255,13 +272,15 @@
           const matches = suppliers.filter((supplier) => header.includes(searchKey(supplier)));
           if (result.supplier || matches.length === 1) fields.supplier.value = result.supplier || matches[0];
         }
-        lines.replaceChildren();
         drafts.forEach(addRow);
+        review.hidden = false;
       }
       invalidateConfirmation();
-      setStatus(drafts.length ? `${drafts.length}行の候補を読み取りました。漏れや誤読がないか、原本と照合してください。` : "単価に使える明細を判別できませんでした。読み取った文字を確認するか、明細を手入力してください。");
+      retry.hidden = Boolean(drafts.length);
+      scanStatus.textContent = drafts.length ? `${drafts.length}件を読み取りました。` : "明細を読み取れませんでした。写真を選び直すか、読み取りをやり直してください。";
     } catch {
-      setStatus("写真を読み取れませんでした。通信状況を確認するか、JPEG・PNGで撮り直すか、明細を手入力してください。");
+      retry.hidden = false;
+      scanStatus.textContent = "写真を読み取れませんでした。通信状況を確認するか、別の写真を選んでください。";
     } finally {
       cancelled = true;
       clearTimeout(timer);
@@ -273,7 +292,7 @@
 
   async function save(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || review.hidden || !fields.photo.files[0]) return;
     if (contextKey() !== context || !currentUser) return setStatus("店舗またはログイン状態が変わりました。画面を開き直してください。");
     const drafts = allRows().map((row) => updateRow(row));
     if (!drafts.length || drafts.some((line) => !line)) return setStatus("すべての明細の在庫品目・数量・単位・合計金額を確認してください。");
@@ -289,14 +308,14 @@
     setStatus("仕入単価を反映中…");
     beginSave();
     try {
-      const photoHash = file ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()))].map((byte) => byte.toString(16).padStart(2, "0")).join("") : null;
+      const photoHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
       if (contextKey() !== context || !currentUser) throw new Error("店舗またはログイン状態が変わりました。");
       const { data, error } = await supabaseClient.rpc("apply_inventory_purchase_catalog", {
         p_store_key: currentStore?.id ?? "",
         p_batch_id: batchId,
         p_purchased_on: fields.purchasedOn.value,
         p_supplier: fields.supplier.value.trim(),
-        p_document_ref: fields.reference.value.trim(),
+        p_document_ref: "",
         p_photo_hash: photoHash,
         p_lines: drafts.map(({ item, quote, amount, quantity, purchaseUnit }) => ({
           item_id: item.id, stock_unit: item.dbUnit, purchase_unit: purchaseUnit, amount, quantity,
@@ -404,23 +423,31 @@
   });
   $("scanPurchase").addEventListener("click", scan);
   $("addPurchaseLine").addEventListener("click", () => {
+    if (review.hidden || busy) return;
     const row = addRow();
     if (row) { invalidateConfirmation(); controls(row).item.focus(); }
     else setStatus("一度に反映できるのは100行までです。");
+    synchronizeReviewControls();
   });
   fields.photo.addEventListener("change", () => {
+    if (busy) return;
     resetPhoto();
+    fields.supplier.value = "";
+    fields.purchasedOn.value = today();
+    fields.receiptFormat.value = "auto";
+    invalidateConfirmation();
+    synchronizeReviewControls();
     const file = fields.photo.files[0];
     if (!file) return;
     if (file.size > 25 * 1024 ** 2) {
       fields.photo.value = "";
-      setStatus("写真は25MB以下にしてください。");
+      scanStatus.textContent = "写真は25MB以下にしてください。";
       return;
     }
     previewUrl = URL.createObjectURL(file);
     preview.src = previewUrl;
     preview.hidden = false;
-    setStatus("");
+    void scan();
   });
   form.addEventListener("input", (event) => {
     if (event.target === fields.confirmed) return;
@@ -436,8 +463,8 @@
   lines.addEventListener("click", (event) => {
     if (!event.target.closest("[data-remove]")) return;
     event.target.closest(".purchase-line").remove();
-    if (!lines.children.length) addRow();
     invalidateConfirmation();
+    synchronizeReviewControls();
   });
   form.addEventListener("submit", save);
 })();

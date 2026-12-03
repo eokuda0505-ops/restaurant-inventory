@@ -988,7 +988,7 @@ dialog::backdrop {
   gap: 10px;
 }
 
-.purchase-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.purchase-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 12px; }
 .purchase-line-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .purchase-item { grid-column: span 2; }
 
@@ -1019,7 +1019,8 @@ dialog::backdrop {
 }
 
 .purchase-dialog .panel-header { margin: 0 0 12px; }
-#purchaseForm .purchase-photo ~ .panel-header { margin-top: 16px; }
+#purchaseReview { margin-top: 16px; }
+#purchaseRetry label { margin: 10px 0; }
 .purchase-dialog h3 { margin: 0; font-size: 1rem; }
 .purchase-dialog details { margin-top: 12px; }
 .purchase-dialog summary { cursor: pointer; }

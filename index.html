@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>店舗在庫管理</title>
-  <link rel="stylesheet" href="styles.css?v=purchase-catalog-1">
+  <link rel="stylesheet" href="styles.css?v=photo-first-1">
 </head>
 <body>
   <main class="app-shell">
@@ -578,31 +578,34 @@
         <h2 id="purchaseTitle">伝票・レシート読取</h2>
         <button class="icon-button" id="closePurchase" type="button" title="閉じる" aria-label="閉じる">×</button>
       </div>
-      <div class="purchase-fields">
-        <label>仕入日 <input name="purchasedOn" type="date" required></label>
-        <label>仕入先 <input name="supplier" maxlength="100"></label>
-        <label>伝票番号 <input name="reference" maxlength="80"></label>
-      </div>
       <div class="purchase-photo">
-        <label>伝票の写真 <input name="photo" type="file" accept="image/*"></label>
-        <button class="ghost-button" id="scanPurchase" type="button">写真を読み取る</button>
+        <label>伝票・レシートの写真 <input name="photo" type="file" accept="image/*" required autofocus></label>
       </div>
+      <p class="purchase-notice" id="purchaseScanStatus" role="status"></p>
       <img class="purchase-preview" id="purchasePreview" alt="選択した伝票の写真" hidden>
-      <details id="purchaseTextDetails" hidden>
-        <summary>読み取った文字を表示</summary>
-        <textarea id="purchaseText" rows="6" aria-label="読み取った文字" readonly></textarea>
+      <details id="purchaseRetry" hidden>
+        <summary>読み取りをやり直す</summary>
+        <label>伝票形式 <select name="receiptFormat"><option value="auto">自動判定</option><option value="koei">広栄株式会社の納品書</option></select></label>
+        <button class="ghost-button" id="scanPurchase" type="button">同じ写真を読み直す</button>
       </details>
-      <div class="panel-header">
-        <h3>仕入明細</h3>
-        <button class="ghost-button" id="addPurchaseLine" type="button">明細を追加</button>
-      </div>
-      <div id="purchaseLines"></div>
-      <datalist id="purchaseInventoryOptions"></datalist>
-      <p class="purchase-notice">金額は各品目の合計です。税込・税抜を混ぜず、値引き後の金額など、原価に使う金額を確認してください。在庫数は変更しません。</p>
-      <label class="purchase-confirm"><input name="confirmed" type="checkbox" required> 仕入日・品目・数量と単位・金額を原本と照合した</label>
-      <p class="purchase-notice" id="purchaseStatus" role="status"></p>
-      <div class="modal-actions">
-        <button class="primary-button" id="savePurchase" type="submit">単価を反映</button>
+      <div id="purchaseReview" hidden>
+        <div class="panel-header"><h3>読み取った明細</h3></div>
+        <div class="purchase-fields">
+          <label>仕入日 <input name="purchasedOn" type="date" required></label>
+          <label>仕入先 <input name="supplier" maxlength="100"></label>
+        </div>
+        <div id="purchaseLines"></div>
+        <details id="purchaseExtraLines">
+          <summary>読み取り漏れがある場合</summary>
+          <button class="ghost-button" id="addPurchaseLine" type="button">品目を追加</button>
+        </details>
+        <datalist id="purchaseInventoryOptions"></datalist>
+        <p class="purchase-notice">金額は品目ごとの合計です。税込・税抜の基準をそろえてください。</p>
+        <label class="purchase-confirm"><input name="confirmed" type="checkbox" required> 仕入日・品目・数量と単位・内容量・金額を原本と照合した</label>
+        <p class="purchase-notice" id="purchaseStatus" role="status"></p>
+        <div class="modal-actions">
+          <button class="primary-button" id="savePurchase" type="submit">単価を反映</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -640,8 +643,8 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="supabase-config.js"></script>
-  <script src="purchase-pricing.js?v=delivery-ocr-1"></script>
+  <script src="purchase-pricing.js?v=delivery-ocr-2"></script>
   <script src="app.js?v=purchase-catalog-1"></script>
-  <script src="purchase-ui.js?v=delivery-ocr-1"></script>
+  <script src="purchase-ui.js?v=photo-first-1"></script>
 </body>
 </html>

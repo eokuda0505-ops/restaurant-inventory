@@ -92,11 +92,15 @@ const PurchasePricing = (() => {
       gramPrice: item.purchaseBaseUnit === "g" && item.purchaseBasePrice > 0 ? Number(item.purchaseBasePrice) : price && weight ? price / weight : null };
   }
 
-  function deliveryLayout(tsv) {
-    const words = String(tsv ?? "").split(/\r?\n/u).flatMap((line) => {
+  function deliveryWords(tsv) {
+    return String(tsv ?? "").split(/\r?\n/u).flatMap((line) => {
       const [level, , , , , , x, y, width, height, , text] = line.split("\t");
       return level === "5" && text ? [{ text: text.normalize("NFKC"), x: +x + +width / 2, y: +y + +height / 2 }] : [];
     });
+  }
+
+  function deliveryLayout(tsv) {
+    const words = deliveryWords(tsv);
     const right = Math.max(1, ...words.map((word) => word.x));
     const header = words.find((word) => word.text === "商品名" || (word.text === "商品" && words.some((other) => other.text === "名" && Math.abs(other.y - word.y) < right * 0.014 && other.x > word.x && other.x - word.x < right * 0.07)));
     const amount = header && words.find((word) => word.text === "金額" && Math.abs(word.y - header.y) < right * 0.025 && word.x > header.x);
@@ -117,13 +121,54 @@ const PurchasePricing = (() => {
     });
   }
 
+  function deliveryColumnLayout(tsv) {
+    const words = deliveryWords(tsv);
+    const width = Math.max(1, ...words.map((word) => word.x));
+    const closeY = (a, b) => Math.abs(a.y - b.y) < width * 0.02;
+    const heading = (left, right, filter = () => true) => words.flatMap((word) => {
+      if (!filter(word)) return [];
+      if (word.text === left + right) return [word];
+      if (word.text !== left) return [];
+      const next = words.find((other) => other.text === right && closeY(word, other) && other.x > word.x && other.x - word.x < width * 0.07);
+      return next ? [{ x: (word.x + next.x) / 2, y: (word.y + next.y) / 2 }] : [];
+    })[0];
+    const name = heading("商品", "名");
+    const nearName = (word) => name && closeY(name, word) && word.x > name.x;
+    const pack = heading("入", "数", nearName);
+    const price = heading("単", "価", nearName);
+    const amount = heading("金", "額", nearName);
+    const qty = pack && price && words.find((word) => /^(?:バラ|パバ)$/u.test(word.text) && word.x > pack.x && word.x < price.x && Math.abs(word.y - pack.y) < width * 0.05);
+    const productCode = name && words.find((word) => word.text === "商品" && word.x < name.x - width * 0.1 && Math.abs(word.y - name.y) < width * 0.045);
+    if (!name || !pack || !price || !amount || !qty || !productCode || !(pack.x < qty.x && qty.x < price.x && price.x < amount.x)) return [];
+    const span = amount.x - productCode.x;
+    const rows = words.filter((word) => /^\d{1,3}$/u.test(word.text) && Math.abs(word.x - pack.x) < span * 0.025 && word.y > qty.y + span * 0.035 && word.y < qty.y + span * 0.52);
+    return rows.sort((a, b) => a.y - b.y).slice(0, 20).map((row) => {
+      const region = (x, w, top, bottom) => ({ x: x - span * w / 2, y: row.y + span * top, width: span * w, height: span * (bottom - top) });
+      return {
+        name: region(name.x + span * 0.052, 0.23, -0.029, 0.006),
+        weight: region(pack.x - span * 0.149, 0.19, -0.045, -0.012),
+        cases: region(qty.x - span * 0.091, 0.055, -0.022, 0.018),
+        quantity: region(qty.x + span * 0.004, 0.036, -0.022, 0.006),
+        unitPrice: region(price.x + span * 0.023, 0.075, -0.021, 0.018),
+        amount: region(amount.x + span * 0.025, 0.095, -0.025, 0.006)
+      };
+    });
+  }
+
+  function isKoeiDelivery(text) {
+    const compact = String(text ?? "").normalize("NFKC").replace(/\s/gu, "");
+    return /(?:広|廣)栄株式会社/u.test(compact) || (/578[-－]0984/u.test(compact) && /7120001[0-9?]{3,6}073/u.test(compact));
+  }
+
   function deliveryLine(cells) {
     const text = (value) => String(value ?? "").normalize("NFKC").trim();
     const number = (value) => {
       const clean = text(value).replace(/\s+/gu, "");
       return /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/u.test(clean) ? Number(clean.replaceAll(",", "")) : 0;
     };
-    const name = text(cells.name).replace(/\s{2,}\d$/u, "").replace(/\s+/gu, "");
+    const name = text(cells.name).replace(/\s{2,}\d$/u, "").replace(/\s+/gu, "")
+      .replace(/^プリントパター(?=\[無塩\]|【無塩】$)/u, "プリントバター")
+      .replace(/^クッキングソルトの$/u, "クッキングソルト");
     const quantity = number(cells.quantity);
     const unitPrice = number(cells.unitPrice);
     const amount = quantity * unitPrice;
@@ -161,17 +206,31 @@ const PurchasePricing = (() => {
     return canvas;
   }
 
-  async function readDelivery(tsv, image, createCanvas, recognize) {
+  async function readDelivery(tsv, image, createCanvas, recognize, layout = deliveryLayout) {
     const entries = [];
-    for (const layout of deliveryLayout(tsv)) {
+    for (const row of layout(tsv)) {
       const cells = {};
-      for (const [key, region] of Object.entries(layout)) {
+      for (const [key, region] of Object.entries(row)) {
         cells[key] = await recognize(deliveryCell(image, region, createCanvas), key);
       }
       const entry = deliveryLine(cells);
       if (entry) entries.push(entry);
     }
     return entries;
+  }
+
+  async function readKoeiDelivery(tsv, image, createCanvas, recognize) {
+    const parameters = (key) => ({
+      mode: key === "quantity" ? "10" : "7",
+      whitelist: ["cases", "quantity", "unitPrice", "amount"].includes(key) ? "0123456789," : ""
+    });
+    const standard = await readDelivery(tsv, image, createCanvas, (cell, key) => recognize(cell, parameters(key), key));
+    const columns = deliveryColumnLayout(tsv);
+    if (columns.length <= standard.length) return standard;
+    const fallback = await readDelivery(tsv, image, createCanvas, (cell, key) => recognize(cell, {
+      ...parameters(key), language: key === "name" ? "jpn" : "eng"
+    }, key), () => columns);
+    return fallback.length > standard.length ? fallback : standard;
   }
 
   function parseText(text) {
@@ -202,5 +261,5 @@ const PurchasePricing = (() => {
     }).slice(0, 100);
   }
 
-  return { unit, metric, convertPrice, quote, recipePrice, parseText, packageContent, catalogEntry, deliveryLayout, deliveryLine, readDelivery };
+  return { unit, metric, convertPrice, quote, recipePrice, parseText, packageContent, catalogEntry, isKoeiDelivery, deliveryLine, readKoeiDelivery };
 })();
